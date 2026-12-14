@@ -41,18 +41,20 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.musicwiz.player.model.MusicPlaylist
 import com.musicwiz.player.model.Track
-import com.musicwiz.player.model.TrackSource
 import com.musicwiz.player.playback.PlayerUiState
 import com.musicwiz.player.ui.SearchUiState
+import com.musicwiz.player.ui.components.GlassBackdrop
 import com.musicwiz.player.ui.components.TrackArtwork
 import com.musicwiz.player.ui.components.TrackRow
 
@@ -74,18 +76,23 @@ fun SearchScreen(
     onToggleLike: (String) -> Unit,
     onRequestDelete: (Track) -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Search Music & YouTube") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
+    GlassBackdrop {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Search Music & YouTube") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
+                    )
+                )
+            }
+        ) { innerPadding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -228,6 +235,7 @@ fun SearchScreen(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -252,30 +260,35 @@ fun TrackCollectionDetailScreen(
     onToggleLike: (String) -> Unit,
     onRequestDelete: (Track) -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (showRefreshYoutube) {
-                        IconButton(onClick = onRefreshYoutube) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Sync Playlist")
+    GlassBackdrop {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                         }
-                    }
-                    if (showDeletePlaylist) {
-                        IconButton(onClick = onDeletePlaylist) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove Playlist")
+                    },
+                    actions = {
+                        if (showRefreshYoutube) {
+                            IconButton(onClick = onRefreshYoutube) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Sync Playlist")
+                            }
                         }
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
+                        if (showDeletePlaylist) {
+                            IconButton(onClick = onDeletePlaylist) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove Playlist")
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
+                    )
+                )
+            }
+        ) { innerPadding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -350,5 +363,6 @@ fun TrackCollectionDetailScreen(
                 )
             }
         }
+    }
     }
 }

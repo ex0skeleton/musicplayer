@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,8 @@ import com.musicwiz.player.model.LyricsPositionOption
 import com.musicwiz.player.model.OuterTab
 import com.musicwiz.player.model.PlayerBackgroundStyle
 import com.musicwiz.player.model.ScannerSensitivityOption
+import com.musicwiz.player.ui.components.GlassBackdrop
+import com.musicwiz.player.ui.components.GlassCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,18 +90,23 @@ fun SettingsHomeScreen(
     onBack: () -> Unit,
     onOpenSection: (SettingsSection) -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
+    GlassBackdrop {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Settings") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
+                    )
+                )
+            }
+        ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -126,7 +134,7 @@ fun SettingsHomeScreen(
             SettingsCardGroup {
                 SettingsNavRow(
                     title = "Appearance",
-                    subtitle = "Charcoal purple theme, pure black, player backdrop",
+                    subtitle = "Theme mode, pure black, player backdrop",
                     icon = Icons.Rounded.Palette,
                     onClick = { onOpenSection(SettingsSection.APPEARANCE) }
                 )
@@ -176,7 +184,7 @@ fun SettingsHomeScreen(
             SettingsCardGroup {
                 SettingsNavRow(
                     title = "About",
-                    subtitle = "MusicWiz ${BuildConfig.VERSION_NAME} • Inspired by OuterTune",
+                    subtitle = "MusicWiz ${BuildConfig.VERSION_NAME} • Free & Open Source",
                     icon = Icons.Rounded.Info,
                     onClick = { onOpenSection(SettingsSection.ABOUT) }
                 )
@@ -184,6 +192,7 @@ fun SettingsHomeScreen(
 
             Spacer(Modifier.height(24.dp))
         }
+    }
     }
 }
 
@@ -207,18 +216,23 @@ fun SettingsDetailScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(section.title) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
+    GlassBackdrop {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = { Text(section.title) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
+                    )
+                )
+            }
+        ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -390,7 +404,7 @@ fun SettingsDetailScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SwitchSettingRow(
                             title = "Dynamic Material You colors",
-                            subtitle = "Turn off to use Signature Charcoal Premium Purple",
+                            subtitle = "Use wallpaper-derived accent colors instead of the default theme",
                             checked = settings.dynamicTheme,
                             onCheckedChange = { v -> onUpdateSettings { it.copy(dynamicTheme = v) } }
                         )
@@ -434,7 +448,7 @@ fun SettingsDetailScreen(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text("Navigation Tabs", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Choose and order OuterTune navigation tabs shown in the bottom bar / rail.",
+                                text = "Choose and order navigation tabs shown in the bottom bar / rail.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -691,7 +705,7 @@ fun SettingsDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "MusicWiz is a free, open-source (GPL-3.0) Android music player crafted with a dark charcoal and muted plum Material 3 interface.\n\nUtilities & Highlights:\n• Local library playback organized by songs, folders, artists, albums, and playlists.\n• Stream YouTube and YouTube Music playlists over Wi-Fi or mobile data.\n• Rich notification & lockscreen controls with Previous, Play/Pause, Next, Shuffle, Loop (Off / All / Single), and two-step OK/Cancel permanent file deletion right inside the card.\n• Smart Quick Picks ranked by listening duration and favourites, OuterTune-inspired navigation & settings, and local JSON backup & restore with zero ads or tracking.",
+                                text = "MusicWiz is a free, open-source (GPL-3.0) Android music player built for effortless offline and online listening.\n\nUtilities & Highlights:\n• Local library playback organized by songs, folders, artists, albums, and playlists.\n• Stream YouTube and YouTube Music playlists over Wi-Fi or mobile data.\n• System media notification & lockscreen controls with Previous, Play/Pause, Next, Loop mode (Off / All / Single), and two-step OK/Cancel permanent file deletion right inside the card.\n• Smart Quick Picks ranked by listening duration and favourites, customizable navigation & audio preferences, and local JSON backup & restore with zero ads or tracking.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -701,16 +715,17 @@ fun SettingsDetailScreen(
             }
         }
     }
+    }
 }
 
 @Composable
 private fun SettingsCardGroup(content: @Composable ColumnScope.() -> Unit) {
-    ElevatedCard(
+    GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(content = content)
-    }
+        cornerRadius = 18.dp,
+        tintAlpha = 0.72f,
+        content = content
+    )
 }
 
 @Composable

@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
@@ -52,6 +53,7 @@ import com.musicwiz.player.model.TrackSource
 import com.musicwiz.player.ui.MainViewModel
 import com.musicwiz.player.ui.components.ConfirmPermanentDeleteDialog
 import com.musicwiz.player.ui.components.FullPlayerOverlay
+import com.musicwiz.player.ui.components.GlassBackdrop
 import com.musicwiz.player.ui.components.MiniPlayerBar
 import com.musicwiz.player.ui.components.YoutubePlaylistImportDialog
 import com.musicwiz.player.ui.screens.AlbumsScreen
@@ -222,52 +224,65 @@ fun MusicWizApp(
         onBack = { backStack.removeLastOrNull() },
         transitionSpec = {
             (slideInHorizontally(
-                initialOffsetX = { it / 6 },
-                animationSpec = tween(260, easing = FastOutSlowInEasing)
+                initialOffsetX = { it },
+                animationSpec = tween(300, easing = FastOutSlowInEasing)
             ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
                 (slideOutHorizontally(
-                    targetOffsetX = { -it / 8 },
-                    animationSpec = tween(220, easing = FastOutSlowInEasing)
-                ) + fadeOut(tween(180)))
+                    targetOffsetX = { -it / 4 },
+                    animationSpec = tween(280, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(200)))
         },
         popTransitionSpec = {
             (slideInHorizontally(
-                initialOffsetX = { -it / 8 },
-                animationSpec = tween(260, easing = FastOutSlowInEasing)
+                initialOffsetX = { -it / 4 },
+                animationSpec = tween(280, easing = FastOutSlowInEasing)
             ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
                 (slideOutHorizontally(
-                    targetOffsetX = { it / 6 },
-                    animationSpec = tween(240, easing = FastOutSlowInEasing)
-                ) + fadeOut(tween(180)))
+                    targetOffsetX = { it },
+                    animationSpec = tween(280, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(200)))
+        },
+        predictivePopTransitionSpec = { _ ->
+            (slideInHorizontally(
+                initialOffsetX = { -it / 4 },
+                animationSpec = tween(280, easing = FastOutSlowInEasing)
+            ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                (slideOutHorizontally(
+                    targetOffsetX = { it },
+                    animationSpec = tween(280, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(200)))
         },
         entryProvider = entryProvider {
             entry<MainRoute> {
-                NavigationSuiteScaffold(
-                    navigationSuiteItems = {
-                        enabledTabs.forEach { tab ->
-                            item(
-                                selected = currentTab == tab,
-                                onClick = { selectedTabRoute = tab.route },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = if (settings.slimNavBar) null else {
-                                    {
-                                        Text(
-                                            text = tab.label,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                GlassBackdrop {
+                    NavigationSuiteScaffold(
+                        navigationSuiteItems = {
+                            enabledTabs.forEach { tab ->
+                                item(
+                                    selected = currentTab == tab,
+                                    onClick = { selectedTabRoute = tab.route },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = if (settings.slimNavBar) null else {
+                                        {
+                                            Text(
+                                                text = tab.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
-                                }
-                            )
-                        }
-                    },
-                    navigationSuiteColors = NavigationSuiteDefaults.colors(
-                        navigationBarContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        navigationRailContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    )
-                ) {
-                    Scaffold(
-                        topBar = {
+                                )
+                            }
+                        },
+                        navigationSuiteColors = NavigationSuiteDefaults.colors(
+                            navigationBarContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
+                            navigationRailContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f)
+                        ),
+                        containerColor = Color.Transparent
+                    ) {
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            topBar = {
                             MusicWizMainTopBar(
                                 title = if (currentTab == OuterTab.HOME) "MusicWiz" else currentTab.label,
                                 showLogo = currentTab == OuterTab.HOME,
@@ -401,6 +416,7 @@ fun MusicWizApp(
                             )
                         }
                     }
+                }
                 }
             }
 

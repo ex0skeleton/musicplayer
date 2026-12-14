@@ -90,6 +90,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +107,7 @@ import com.musicwiz.player.model.SongSortOrder
 import com.musicwiz.player.model.Track
 import com.musicwiz.player.model.TrackSource
 import com.musicwiz.player.playback.PlayerUiState
+import com.musicwiz.player.ui.components.GlassCard
 import com.musicwiz.player.ui.components.TrackArtwork
 import com.musicwiz.player.ui.components.TrackRow
 
@@ -168,7 +170,7 @@ fun MusicWizMainTopBar(
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
+            containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
         )
     )
 }
@@ -219,11 +221,10 @@ fun HomeScreen(
     ) {
         if (!hasAudioPerm || !hasSilentDeletePerm) {
             item {
-                ElevatedCard(
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                    shape = RoundedCornerShape(18.dp)
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 18.dp,
+                    tintAlpha = 0.76f
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -271,25 +272,12 @@ fun HomeScreen(
             }
         }
 
-        // Collapsible YouTube Playlist Player Dropdown Card
+        // Collapsible YouTube Playlist Player Dropdown Card (Glassmorphic)
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            )
-                        )
-                    )
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                        RoundedCornerShape(22.dp)
-                    )
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp,
+                tintAlpha = 0.78f
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -477,11 +465,11 @@ fun HomeScreen(
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(playlists, key = { it.id }) { pl ->
-                        ElevatedCard(
-                            modifier = Modifier
-                                .width(156.dp)
-                                .clickable { onOpenPlaylist(pl.id) },
-                            shape = RoundedCornerShape(16.dp)
+                        GlassCard(
+                            modifier = Modifier.width(156.dp),
+                            cornerRadius = 16.dp,
+                            tintAlpha = 0.72f,
+                            onClick = { onOpenPlaylist(pl.id) }
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 TrackArtwork(

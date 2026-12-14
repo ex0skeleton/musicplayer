@@ -122,13 +122,13 @@ enum class SongSortOrder(val label: String) {
 }
 
 enum class DarkModeOption(val label: String) {
-    ON("Charcoal Dark"),
+    ON("Dark"),
     OFF("Light"),
     AUTO("Follow System")
 }
 
 enum class PlayerBackgroundStyle(val label: String) {
-    GRADIENT("Charcoal Plum Gradient"),
+    GRADIENT("Gradient"),
     BLUR("Blurred Artwork"),
     FOLLOW_THEME("Follow Theme")
 }

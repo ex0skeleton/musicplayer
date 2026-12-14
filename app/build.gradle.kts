@@ -9,11 +9,11 @@ plugins {
 val resolvedVersionName = (project.findProperty("versionName") as String?)
   ?.takeIf { it.isNotBlank() }
   ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
-  ?: "1.0.1"
+  ?: "1.0.2"
 
 val resolvedVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
   ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
-  ?: 10001
+  ?: 10002
 
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
