@@ -35,6 +35,7 @@ google-services.json
 *.aab
 *.ap_
 *.dex
+release-assets/
 
 # Logs & OS junk
 *.log

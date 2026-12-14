@@ -1,6 +1,20 @@
 # MusicWiz
 
+[![Release](https://img.shields.io/github/v/release/ex0skeleton/musicplayer?style=for-the-badge&color=6E5494)](https://github.com/ex0skeleton/musicplayer/releases/latest)
+[![Android CI](https://img.shields.io/github/actions/workflow/status/ex0skeleton/musicplayer/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/ex0skeleton/musicplayer/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-3E2E5C?style=for-the-badge)](LICENSE)
+
 An open-source, dark charcoal-purple Android music player built with **Kotlin**, **Jetpack Compose**, and **Jetpack Media3** — featuring **OuterTune-inspired navigation and settings**, **YouTube playlist streaming** over Wi-Fi or mobile data, and **two-step permanent song deletion directly inside the lockscreen notification card**.
+
+---
+
+## Download
+
+Get the latest signed Android APK (`MusicWiz-vX.Y.Z.apk`) directly from the **[GitHub Releases page](https://github.com/ex0skeleton/musicplayer/releases/latest)**:
+
+1. Open **[Releases](https://github.com/ex0skeleton/musicplayer/releases/latest)** on your Android phone (Android 8.0 / API 26+).
+2. Download **`MusicWiz-v<version>.apk`** from the release assets.
+3. Tap the downloaded APK to install (allow **Install unknown apps** if prompted).
 
 ---
 
@@ -58,17 +72,36 @@ MusicWiz stores all settings, playlists, and history strictly on-device with no 
 - Android Studio / JDK 17
 - Android SDK Platform 36 (`compileSdk = 36`, `minSdk = 26`)
 
-### Commands
-
 ```bash
 # Run unit tests
 ./gradlew testDebugUnitTest
 
 # Build debug APK
 ./gradlew assembleDebug
+
+# Build versioned release APK
+./gradlew assembleRelease -PversionName=1.0.0 -PversionCode=10000
 ```
 
-For release builds, configure your own local `keystore.properties` (excluded by `.gitignore`) — never commit signing keys or secrets to version control.
+---
+
+## Publishing a New GitHub Release
+
+Pushing a version tag automatically runs [`.github/workflows/release.yml`](.github/workflows/release.yml), runs unit tests, builds `MusicWiz-v<version>.apk` + its `.sha256` checksum, and publishes them to GitHub Releases:
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+### Optional: Permanent Release Signing Key
+To keep the same signing certificate across app upgrades, add these encrypted **Repository Secrets** under **Settings → Secrets and variables → Actions**:
+- `SIGNING_KEYSTORE_BASE64`: base64-encoded `.jks` keystore
+- `SIGNING_STORE_PASSWORD`: keystore password
+- `SIGNING_KEY_ALIAS`: key alias
+- `SIGNING_KEY_PASSWORD`: key password
+
+Never commit `.jks` / `.keystore` files or `keystore.properties` to version control (excluded via `.gitignore`).
 
 ---
 

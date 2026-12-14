@@ -1,24 +1,76 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
 
+val resolvedVersionName = (project.findProperty("versionName") as String?)
+  ?.takeIf { it.isNotBlank() }
+  ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+  ?: "1.0.0"
+
+val resolvedVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
+  ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+  ?: 1
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+  if (keystorePropsFile.exists()) {
+    keystorePropsFile.inputStream().use { load(it) }
+  }
+}
+
+val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+  ?: keystoreProps.getProperty("storeFile")
+val releaseStorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+  ?: keystoreProps.getProperty("storePassword")
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
+  ?: keystoreProps.getProperty("keyAlias")
+val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+  ?: keystoreProps.getProperty("keyPassword")
+
+val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+  !releaseStorePassword.isNullOrBlank() &&
+  !releaseKeyAlias.isNullOrBlank() &&
+  !releaseKeyPassword.isNullOrBlank() &&
+  file(releaseKeystorePath).exists()
+
+base {
+  archivesName.set("MusicWiz-v$resolvedVersionName")
+}
+
 android {
   namespace = "com.musicwiz.player"
   compileSdk = 36
+
   defaultConfig {
     applicationId = "com.musicwiz.player"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+  }
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(releaseKeystorePath!!)
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
     }
   }
   compileOptions {
