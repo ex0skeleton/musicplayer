@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MusicWiz</string>
+    <string name="notif_channel_playback">Music Playback</string>
+    <string name="notif_channel_playback_desc">Media controls, lockscreen controls, and quick delete</string>
+</resources>
