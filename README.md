@@ -4,7 +4,12 @@
 [![Android CI](https://img.shields.io/github/actions/workflow/status/ex0skeleton/musicplayer/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/ex0skeleton/musicplayer/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-3E2E5C?style=for-the-badge)](LICENSE)
 
-An open-source, dark charcoal-purple Android music player built with **Kotlin**, **Jetpack Compose**, and **Jetpack Media3** — featuring **OuterTune-inspired navigation and settings**, **YouTube playlist streaming** over Wi-Fi or mobile data, and **two-step permanent song deletion directly inside the lockscreen notification card**.
+**MusicWiz** is a free, **open-source (GNU GPL v3.0)** Android music player designed for listeners who want complete control over both offline audio files and online YouTube playlists in one fast, distraction-free app.
+
+### What It Does & Its Utilities
+- **Unified Local & Online Playback:** Scan, browse, and play local audio files by Songs, Folders, Artists, Albums, or custom playlists, and stream public YouTube / YouTube Music playlists over Wi-Fi or mobile data.
+- **Full Notification & Lockscreen Controls:** Control playback directly from the notification shade or lockscreen with **Previous**, **Play/Pause**, **Next**, **Shuffle**, **Loop Mode** (Off / All / Single), and **two-step OK/Cancel permanent song deletion** right inside the notification card.
+- **Smart Library & Utilities:** Automatic resume of your last played track on startup, smart **Quick Picks** ranked by listen duration, non-skips, and favourites, animated Material 3 dark charcoal-plum UI, and local JSON backup & restore — with zero ads, trackers, or telemetry.
 
 ---
 
@@ -23,9 +28,8 @@ Get the latest signed Android APK (`MusicWiz-vX.Y.Z.apk`) directly from the **[G
 - **Dark Charcoal & Muted Plum Theme (Material 3)**
   - Deep charcoal-obsidian surfaces (`#100F14` / `#15131B`) paired with muted amethyst-plum accents (zero harsh neon), plus optional **Pure Black (OLED)**, **High Contrast**, **Dynamic Material You**, and **Light** modes.
 - **Lockscreen & Notification Controls with Two-Step Permanent Delete**
-  - Standard playback controls inside the media card: **Previous (left)**, **Play / Pause toggle (center)**, **Next (right)**, and **Delete**.
-  - Clicking **Delete** updates the **same notification card** in-place to show `"Delete permanently?"` with **OK** and **Cancel** buttons — usable directly on the **lockscreen** without opening dialogs.
-  - Supports silent permanent file removal on Android 11+ when **All files access** is granted in **Settings → Local Player Settings**.
+  - Notification & lockscreen card controls in order: **Previous (left)**, **Play / Pause toggle**, **Next (right)**, **Shuffle**, **Loop mode** (Off / All / Single), and **Delete**.
+  - Clicking **Delete** prompts **OK / Cancel** inside the **same notification card** (never interrupting inside the app). If permanent storage permission is needed on first use, the card prompts directly in-place and opens Android's permission screen (prompting to unlock first if locked).
 - **YouTube & YouTube Music Playlist Streaming**
   - Paste any public YouTube or YouTube Music playlist URL or ID (`PL...`, `OLAK5uy_...`) on the Home screen, Playlists tab, Search, or via Android's **Share** sheet.
   - Streams audio tracks on demand over **Wi-Fi or Mobile Data** using `NewPipeExtractor` + Media3 `ResolvingDataSource`.

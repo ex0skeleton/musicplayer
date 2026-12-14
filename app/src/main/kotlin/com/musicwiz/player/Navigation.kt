@@ -9,11 +9,17 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -32,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
@@ -46,7 +51,7 @@ import com.musicwiz.player.model.Track
 import com.musicwiz.player.model.TrackSource
 import com.musicwiz.player.ui.MainViewModel
 import com.musicwiz.player.ui.components.ConfirmPermanentDeleteDialog
-import com.musicwiz.player.ui.components.FullPlayerSheet
+import com.musicwiz.player.ui.components.FullPlayerOverlay
 import com.musicwiz.player.ui.components.MiniPlayerBar
 import com.musicwiz.player.ui.components.YoutubePlaylistImportDialog
 import com.musicwiz.player.ui.screens.AlbumsScreen
@@ -54,13 +59,13 @@ import com.musicwiz.player.ui.screens.ArtistsScreen
 import com.musicwiz.player.ui.screens.FoldersScreen
 import com.musicwiz.player.ui.screens.HomeScreen
 import com.musicwiz.player.ui.screens.LibraryScreen
+import com.musicwiz.player.ui.screens.MusicWizMainTopBar
 import com.musicwiz.player.ui.screens.PlaylistsScreen
 import com.musicwiz.player.ui.screens.SearchScreen
 import com.musicwiz.player.ui.screens.SettingsDetailScreen
 import com.musicwiz.player.ui.screens.SettingsHomeScreen
 import com.musicwiz.player.ui.screens.SongsScreen
 import com.musicwiz.player.ui.screens.TrackCollectionDetailScreen
-import com.musicwiz.player.ui.screens.MusicWizMainTopBar
 import kotlinx.coroutines.launch
 
 @Composable
@@ -77,6 +82,8 @@ fun MusicWizApp(
 
     val settings by viewModel.settings.collectAsState()
     val allSongs by viewModel.sortedAllSongs.collectAsState()
+    val quickPicks by viewModel.quickPicks.collectAsState()
+    val likedSongs by viewModel.likedSongs.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val artists by viewModel.artists.collectAsState()
     val albums by viewModel.albums.collectAsState()
@@ -110,7 +117,7 @@ fun MusicWizApp(
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        viewModel.refreshLocalLibrary()
+        viewModel.reloadLibraryAndPlaylists(showFeedback = false)
     }
 
     val intentSenderLauncher = rememberLauncherForActivityResult(
@@ -175,15 +182,15 @@ fun MusicWizApp(
         }
     }
 
-    // Request permissions on initial launch and refresh when returning from system settings
     LaunchedEffect(Unit) {
         requestAudioAndNotifPerms()
     }
 
+    // Automatically reload local tracks & playlists whenever app resumes/reopens
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshLocalLibrary()
+                viewModel.reloadLibraryAndPlaylists(showFeedback = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -213,6 +220,26 @@ fun MusicWizApp(
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
+        transitionSpec = {
+            (slideInHorizontally(
+                initialOffsetX = { it / 6 },
+                animationSpec = tween(260, easing = FastOutSlowInEasing)
+            ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                (slideOutHorizontally(
+                    targetOffsetX = { -it / 8 },
+                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(180)))
+        },
+        popTransitionSpec = {
+            (slideInHorizontally(
+                initialOffsetX = { -it / 8 },
+                animationSpec = tween(260, easing = FastOutSlowInEasing)
+            ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                (slideOutHorizontally(
+                    targetOffsetX = { it / 6 },
+                    animationSpec = tween(240, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(180)))
+        },
         entryProvider = entryProvider {
             entry<MainRoute> {
                 NavigationSuiteScaffold(
@@ -244,21 +271,36 @@ fun MusicWizApp(
                             MusicWizMainTopBar(
                                 title = if (currentTab == OuterTab.HOME) "MusicWiz" else currentTab.label,
                                 showLogo = currentTab == OuterTab.HOME,
+                                isReloading = isScanning,
                                 onSearchClick = { backStack.add(SearchRoute) },
-                                onHistoryClick = { backStack.add(HistoryRoute) },
+                                onReloadClick = { viewModel.reloadLibraryAndPlaylists(showFeedback = true) },
                                 onSettingsClick = { backStack.add(SettingsRoute) }
                             )
                         },
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
-                            if (playerState.currentTrack != null) {
+                            AnimatedVisibility(
+                                visible = playerState.currentTrack != null,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it },
+                                    animationSpec = tween(280, easing = FastOutSlowInEasing)
+                                ) + fadeIn(tween(220)),
+                                exit = slideOutVertically(
+                                    targetOffsetY = { it },
+                                    animationSpec = tween(240, easing = FastOutSlowInEasing)
+                                ) + fadeOut(tween(180))
+                            ) {
                                 MiniPlayerBar(
                                     playerState = playerState,
                                     swipeToSkipEnabled = settings.swipeToSkip,
                                     onExpand = { showFullPlayer = true },
                                     onTogglePlayPause = viewModel::togglePlayPause,
                                     onPrevious = viewModel::skipPrevious,
-                                    onNext = viewModel::skipNext
+                                    onNext = viewModel::skipNext,
+                                    onStopAndDismiss = {
+                                        showFullPlayer = false
+                                        viewModel.stopAndHideMiniPlayer()
+                                    }
                                 )
                             }
                         },
@@ -267,6 +309,7 @@ fun MusicWizApp(
                         when (currentTab) {
                             OuterTab.HOME -> HomeScreen(
                                 allSongs = allSongs,
+                                quickPicks = quickPicks,
                                 recentHistory = recentHistory,
                                 playlists = playlists,
                                 playerState = playerState,
@@ -277,12 +320,13 @@ fun MusicWizApp(
                                 contentPadding = innerPadding,
                                 onRequestAudioPerm = requestAudioAndNotifPerms,
                                 onRequestSilentDeletePerm = openAllFilesAccessSettings,
-                                onOpenYoutubeImportDialog = { showYoutubeImportDialog = true },
-                                onImportYoutubePlaylist = { url ->
+                                onLoadYoutubePlaylist = { url ->
+                                    viewModel.importAndPlayYoutubePlaylist(url, autoPlay = false)
+                                },
+                                onPlayYoutubePlaylist = { url ->
                                     viewModel.importAndPlayYoutubePlaylist(url, autoPlay = true)
                                 },
                                 onPlayTracks = viewModel::playTracks,
-                                onShuffleAll = viewModel::shufflePlay,
                                 onOpenPlaylist = { id -> backStack.add(PlaylistDetailRoute(id)) },
                                 onPlayNext = viewModel::playNext,
                                 onAddToQueue = viewModel::addToQueue,
@@ -342,6 +386,7 @@ fun MusicWizApp(
                                 historyCount = recentHistory.size,
                                 playerState = playerState,
                                 contentPadding = innerPadding,
+                                onOpenLikedSongs = { backStack.add(LikedSongsRoute) },
                                 onOpenPlaylist = { id -> backStack.add(PlaylistDetailRoute(id)) },
                                 onOpenArtist = { name -> backStack.add(ArtistDetailRoute(name)) },
                                 onOpenAlbum = { name -> backStack.add(AlbumDetailRoute(name)) },
@@ -374,6 +419,25 @@ fun MusicWizApp(
                         }
                     },
                     onPlayTracks = viewModel::playTracks,
+                    onPlayNext = viewModel::playNext,
+                    onAddToQueue = viewModel::addToQueue,
+                    onAddToPlaylist = viewModel::addTrackToPlaylist,
+                    onToggleLike = viewModel::toggleLike,
+                    onRequestDelete = { t -> pendingDeleteDialogTrack = t }
+                )
+            }
+
+            entry<LikedSongsRoute> {
+                TrackCollectionDetailScreen(
+                    title = "Liked Songs",
+                    subtitle = "${likedSongs.size} favourite tracks",
+                    artworkUri = likedSongs.firstOrNull()?.artworkUri,
+                    tracks = likedSongs,
+                    playlists = playlists,
+                    playerState = playerState,
+                    onBack = { backStack.removeLastOrNull() },
+                    onPlayTracks = viewModel::playTracks,
+                    onShufflePlay = viewModel::shufflePlay,
                     onPlayNext = viewModel::playNext,
                     onAddToQueue = viewModel::addToQueue,
                     onAddToPlaylist = viewModel::addTrackToPlaylist,
@@ -526,30 +590,24 @@ fun MusicWizApp(
         }
     )
 
-    if (showFullPlayer && playerState.currentTrack != null) {
-        FullPlayerSheet(
-            playerState = playerState,
-            settings = settings,
-            playlists = playlists,
-            onDismiss = { showFullPlayer = false },
-            onTogglePlayPause = viewModel::togglePlayPause,
-            onPrevious = viewModel::skipPrevious,
-            onNext = viewModel::skipNext,
-            onSeekTo = viewModel::seekTo,
-            onSeekBy = viewModel::seekBy,
-            onToggleShuffle = viewModel::toggleShuffle,
-            onCycleRepeat = viewModel::cycleRepeatMode,
-            onToggleLike = viewModel::toggleLike,
-            onSkipToQueueIndex = viewModel::skipToQueueIndex,
-            onRequestDelete = { t -> pendingDeleteDialogTrack = t },
-            onTriggerNotificationDelete = {
-                viewModel.triggerNotificationDeletePrompt()
-                scope.launch {
-                    snackbarHostState.showSnackbar("Notification card switched to OK / Cancel delete prompt")
-                }
-            }
-        )
-    }
+    FullPlayerOverlay(
+        visible = showFullPlayer && playerState.currentTrack != null,
+        playerState = playerState,
+        settings = settings,
+        playlists = playlists,
+        likedIds = likedIds,
+        onDismiss = { showFullPlayer = false },
+        onTogglePlayPause = viewModel::togglePlayPause,
+        onPrevious = viewModel::skipPrevious,
+        onNext = viewModel::skipNext,
+        onSeekTo = viewModel::seekTo,
+        onSeekBy = viewModel::seekBy,
+        onToggleShuffle = viewModel::toggleShuffle,
+        onCycleRepeat = viewModel::cycleRepeatMode,
+        onToggleLike = viewModel::toggleLike,
+        onSkipToQueueIndex = viewModel::skipToQueueIndex,
+        onRequestDelete = { t -> pendingDeleteDialogTrack = t }
+    )
 
     if (showYoutubeImportDialog) {
         YoutubePlaylistImportDialog(

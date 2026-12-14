@@ -5,16 +5,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.view.View
+import android.widget.RemoteViews
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -24,44 +28,60 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
-import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionResult
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.toBitmap
 import com.google.common.collect.ImmutableList
-import com.google.common.util.concurrent.Futures
-import com.google.common.util.concurrent.ListenableFuture
 import com.musicwiz.player.MainActivity
-import com.musicwiz.player.R
 import com.musicwiz.player.MusicWizApplication
+import com.musicwiz.player.R
 import com.musicwiz.player.data.DeleteResult
 import com.musicwiz.player.data.YouTubeExtractorService
 import com.musicwiz.player.model.AudioQualityOption
+import com.musicwiz.player.model.Track
+import com.musicwiz.player.ui.components.formatDuration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
+    private enum class NotificationDeleteStage {
+        NONE,
+        CONFIRM_DELETE,
+        NEED_PERMISSION
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var exoPlayer: ExoPlayer
-    private lateinit var sessionPlayer: ConfirmDeleteForwardingPlayer
     private var mediaSession: MediaSession? = null
+    private lateinit var imageLoader: ImageLoader
 
-    private val cmdRequestDelete = SessionCommand(ACTION_REQUEST_DELETE, Bundle.EMPTY)
-    private val cmdConfirmDelete = SessionCommand(ACTION_CONFIRM_DELETE, Bundle.EMPTY)
-    private val cmdCancelDelete = SessionCommand(ACTION_CANCEL_DELETE, Bundle.EMPTY)
-
+    private var deleteStage: NotificationDeleteStage = NotificationDeleteStage.NONE
     private var pendingDeleteMediaId: String? = null
     private var pendingAutoCancelRunnable: Runnable? = null
+
+    private var cachedArtUri: String? = null
+    private var cachedArtBitmap: Bitmap? = null
+    private var artLoadJob: Job? = null
+    private var progressTickJob: Job? = null
+
+    private var currentTrackRef: Track? = null
+    private var currentTrackStartedWallMs: Long = 0L
+
     private var stopOnTaskClear: Boolean = false
     private var autoSkipOnError: Boolean = true
     private var deleteTimeoutSec: Int = 15
@@ -78,6 +98,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         ensurePlaybackChannel()
+        imageLoader = ImageLoader(this)
 
         val okHttpFactory = OkHttpDataSource.Factory(app.youTubeExtractor.okHttpClient)
         val defaultUpstream = DefaultDataSource.Factory(this, okHttpFactory)
@@ -112,14 +133,49 @@ class PlaybackService : MediaSessionService() {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (pendingDeleteMediaId != null && mediaItem?.mediaId != pendingDeleteMediaId) {
-                    clearPendingDeleteState()
+                flushTrackEngagement(
+                    wasSkipped = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+                )
+
+                if (deleteStage != NotificationDeleteStage.NONE && mediaItem?.mediaId != pendingDeleteMediaId) {
+                    clearPendingDeleteState(refresh = false)
                 }
-                val item = mediaItem ?: return
-                val track = app.playbackController.findTrackById(item.mediaId) ?: return
-                serviceScope.launch {
-                    app.libraryRepository.recordListen(track)
+
+                val item = mediaItem ?: run {
+                    currentTrackRef = null
+                    refreshNotificationNow()
+                    return
                 }
+                val track = app.playbackController.findTrackById(item.mediaId)
+                currentTrackRef = track
+                currentTrackStartedWallMs = System.currentTimeMillis()
+                if (track != null) {
+                    serviceScope.launch { app.libraryRepository.recordListen(track) }
+                    loadNotificationArtIfNeeded(track.artworkUri)
+                } else {
+                    cachedArtUri = null
+                    cachedArtBitmap = null
+                }
+                refreshNotificationNow()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                refreshNotificationNow()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                refreshNotificationNow()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                refreshNotificationNow()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    flushTrackEngagement(wasSkipped = false)
+                }
+                refreshNotificationNow()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -134,8 +190,6 @@ class PlaybackService : MediaSessionService() {
             }
         })
 
-        sessionPlayer = ConfirmDeleteForwardingPlayer(exoPlayer)
-
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
@@ -146,44 +200,13 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
+        mediaSession = MediaSession.Builder(this, exoPlayer)
             .setSessionActivity(openAppIntent)
-            .setCallback(MusicWizSessionCallback())
-            .setMediaButtonPreferences(buildNormalMediaButtons())
             .build()
 
-        val defaultProvider = DefaultMediaNotificationProvider.Builder(this)
-            .setChannelId(CHANNEL_ID)
-            .setChannelName(R.string.notif_channel_playback)
-            .build().apply {
-                setSmallIcon(R.drawable.ic_notif_music)
-            }
+        setMediaNotificationProvider(CustomCardNotificationProvider())
 
-        setMediaNotificationProvider(object : MediaNotification.Provider {
-            override fun createNotification(
-                mediaSession: MediaSession,
-                mediaButtonPreferences: ImmutableList<CommandButton>,
-                actionFactory: MediaNotification.ActionFactory,
-                onNotificationChangedCallback: MediaNotification.Provider.Callback
-            ): MediaNotification {
-                val created = defaultProvider.createNotification(
-                    mediaSession,
-                    mediaButtonPreferences,
-                    actionFactory,
-                    onNotificationChangedCallback
-                )
-                created.notification.visibility = Notification.VISIBILITY_PUBLIC
-                return created
-            }
-
-            override fun handleCustomCommand(
-                session: MediaSession,
-                action: String,
-                extras: Bundle
-            ): Boolean {
-                return defaultProvider.handleCustomCommand(session, action, extras)
-            }
-        })
+        startProgressNotificationTicker()
 
         serviceScope.launch {
             app.settingsRepository.settingsFlow.collectLatest { settings ->
@@ -195,6 +218,111 @@ class PlaybackService : MediaSessionService() {
                 exoPlayer.skipSilenceEnabled = settings.skipSilence
             }
         }
+    }
+
+    private fun flushTrackEngagement(wasSkipped: Boolean) {
+        val prevTrack = currentTrackRef ?: return
+        val started = currentTrackStartedWallMs
+        if (started <= 0L) return
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+        currentTrackStartedWallMs = 0L
+        serviceScope.launch {
+            app.libraryRepository.recordListenEngagement(
+                track = prevTrack,
+                listenedMs = elapsed,
+                wasSkippedEarly = wasSkipped
+            )
+        }
+    }
+
+    private fun startProgressNotificationTicker() {
+        progressTickJob?.cancel()
+        progressTickJob = serviceScope.launch {
+            while (isActive) {
+                if (exoPlayer.isPlaying && deleteStage == NotificationDeleteStage.NONE && exoPlayer.mediaItemCount > 0) {
+                    refreshNotificationNow()
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun loadNotificationArtIfNeeded(artUri: String?) {
+        if (artUri == cachedArtUri && cachedArtBitmap != null) return
+        cachedArtUri = artUri
+        artLoadJob?.cancel()
+        if (artUri.isNullOrBlank()) {
+            cachedArtBitmap = null
+            return
+        }
+        artLoadJob = serviceScope.launch(Dispatchers.IO) {
+            val req = ImageRequest.Builder(this@PlaybackService)
+                .data(artUri)
+                .size(192, 192)
+                .build()
+            val result = runCatching { imageLoader.execute(req) }.getOrNull()
+            val bmp = (result as? SuccessResult)?.image?.toBitmap()
+            if (bmp != null && cachedArtUri == artUri) {
+                cachedArtBitmap = bmp
+                mainHandler.post { refreshNotificationNow() }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PREV -> {
+                clearPendingDeleteState(refresh = false)
+                if (exoPlayer.hasPreviousMediaItem()) {
+                    exoPlayer.seekToPreviousMediaItem()
+                } else if (exoPlayer.mediaItemCount > 0) {
+                    exoPlayer.seekTo(0L)
+                }
+                refreshNotificationNow()
+            }
+            ACTION_PLAY_PAUSE -> {
+                if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+                    exoPlayer.pause()
+                } else {
+                    if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
+                    exoPlayer.play()
+                }
+                refreshNotificationNow()
+            }
+            ACTION_NEXT -> {
+                clearPendingDeleteState(refresh = false)
+                if (exoPlayer.hasNextMediaItem()) {
+                    exoPlayer.seekToNextMediaItem()
+                } else if (exoPlayer.mediaItemCount > 0) {
+                    exoPlayer.seekTo(0, 0L)
+                }
+                refreshNotificationNow()
+            }
+            ACTION_TOGGLE_SHUFFLE -> {
+                exoPlayer.shuffleModeEnabled = !exoPlayer.shuffleModeEnabled
+                refreshNotificationNow()
+            }
+            ACTION_CYCLE_REPEAT -> {
+                exoPlayer.repeatMode = when (exoPlayer.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+                refreshNotificationNow()
+            }
+            ACTION_REQUEST_DELETE -> enterPendingDeleteState()
+            ACTION_CONFIRM_DELETE -> executeConfirmedNotificationDelete()
+            ACTION_CANCEL_DELETE -> clearPendingDeleteState(refresh = true)
+            ACTION_STOP_PLAYBACK -> {
+                flushTrackEngagement(wasSkipped = false)
+                clearPendingDeleteState(refresh = false)
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
     }
 
     private fun ensurePlaybackChannel() {
@@ -214,76 +342,57 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun buildNormalMediaButtons(): ImmutableList<CommandButton> {
-        val deleteBtn = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-            .setCustomIconResId(R.drawable.ic_notif_delete)
-            .setDisplayName("Delete")
-            .setSessionCommand(cmdRequestDelete)
-            .setSlots(CommandButton.SLOT_OVERFLOW)
-            .build()
-        return ImmutableList.of(deleteBtn)
-    }
-
-    private fun buildConfirmDeleteButtons(): ImmutableList<CommandButton> {
-        val okBtn = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-            .setCustomIconResId(R.drawable.ic_notif_ok)
-            .setDisplayName("OK")
-            .setSessionCommand(cmdConfirmDelete)
-            .setSlots(CommandButton.SLOT_BACK)
-            .build()
-        val cancelBtn = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-            .setCustomIconResId(R.drawable.ic_notif_cancel)
-            .setDisplayName("Cancel")
-            .setSessionCommand(cmdCancelDelete)
-            .setSlots(CommandButton.SLOT_FORWARD)
-            .build()
-        return ImmutableList.of(okBtn, cancelBtn)
-    }
-
     private fun enterPendingDeleteState() {
         val current = exoPlayer.currentMediaItem ?: return
         pendingDeleteMediaId = current.mediaId
-        pendingAutoCancelRunnable?.let { mainHandler.removeCallbacks(it) }
-        val autoCancel = Runnable { clearPendingDeleteState() }
-        pendingAutoCancelRunnable = autoCancel
-        mainHandler.postDelayed(autoCancel, deleteTimeoutSec * 1000L)
-
-        mediaSession?.setMediaButtonPreferences(buildConfirmDeleteButtons())
-        sessionPlayer.notifyDeletePromptChanged()
+        deleteStage = NotificationDeleteStage.CONFIRM_DELETE
+        scheduleDeleteAutoCancel()
+        refreshNotificationNow()
     }
 
-    private fun clearPendingDeleteState() {
-        if (pendingDeleteMediaId == null) return
+    private fun scheduleDeleteAutoCancel() {
+        pendingAutoCancelRunnable?.let { mainHandler.removeCallbacks(it) }
+        val autoCancel = Runnable { clearPendingDeleteState(refresh = true) }
+        pendingAutoCancelRunnable = autoCancel
+        mainHandler.postDelayed(autoCancel, deleteTimeoutSec * 1000L)
+    }
+
+    private fun clearPendingDeleteState(refresh: Boolean) {
+        if (deleteStage == NotificationDeleteStage.NONE && pendingDeleteMediaId == null) return
+        deleteStage = NotificationDeleteStage.NONE
         pendingDeleteMediaId = null
         pendingAutoCancelRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoCancelRunnable = null
-
-        mediaSession?.setMediaButtonPreferences(buildNormalMediaButtons())
-        sessionPlayer.notifyDeletePromptChanged()
+        if (refresh) refreshNotificationNow()
     }
 
-    private fun executeConfirmedDelete() {
+    private fun executeConfirmedNotificationDelete() {
         val targetId = pendingDeleteMediaId ?: exoPlayer.currentMediaItem?.mediaId ?: return
-        clearPendingDeleteState()
-
         val track = app.playbackController.findTrackById(targetId)
         if (track == null) {
+            clearPendingDeleteState(refresh = false)
             removeMediaItemById(targetId)
+            refreshNotificationNow()
             return
         }
 
         serviceScope.launch {
-            when (val res = app.libraryRepository.deleteTrackPermanently(track)) {
+            when (app.libraryRepository.deleteTrackPermanently(track)) {
                 is DeleteResult.Success -> {
+                    clearPendingDeleteState(refresh = false)
                     removeMediaItemById(track.id)
                     app.playbackController.onTrackDeletedFromPlayback(track)
-                    app.playbackController.postMessage("Permanently deleted: ${track.title}")
+                    refreshNotificationNow()
                 }
                 is DeleteResult.NeedsPermission -> {
-                    app.playbackController.requestForegroundDeletePermission(track, res.intentSender, res.message)
+                    // Stay strictly inside the notification card (locked or unlocked):
+                    // show "Grant Access" button right inside the card without prompting inside the app!
+                    deleteStage = NotificationDeleteStage.NEED_PERMISSION
+                    scheduleDeleteAutoCancel()
+                    refreshNotificationNow()
                 }
                 is DeleteResult.Error -> {
-                    app.playbackController.postMessage(res.message)
+                    clearPendingDeleteState(refresh = true)
                 }
             }
         }
@@ -299,21 +408,239 @@ class PlaybackService : MediaSessionService() {
         exoPlayer.removeMediaItem(idx)
         if (exoPlayer.mediaItemCount == 0) {
             exoPlayer.stop()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         } else if (wasCurrent && wasPlaying) {
             exoPlayer.prepare()
             exoPlayer.play()
         }
     }
 
+    private fun refreshNotificationNow() {
+        if (exoPlayer.mediaItemCount == 0) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIFICATION_ID, buildPlaybackNotification())
+    }
+
+    private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, PlaybackService::class.java).setAction(action)
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun permissionActivityPendingIntent(): PendingIntent {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return PendingIntent.getActivity(
+            this,
+            901,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun openAppPendingIntent(): PendingIntent {
+        return PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_PLAYER, true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildPlaybackNotification(): Notification {
+        val item = exoPlayer.currentMediaItem
+        val track = item?.mediaId?.let { app.playbackController.findTrackById(it) }
+        val songTitle = track?.title
+            ?: item?.mediaMetadata?.title?.toString()
+            ?: "MusicWiz"
+        val songArtist = track?.artist
+            ?: item?.mediaMetadata?.artist?.toString()
+            ?: ""
+
+        val isPlaying = exoPlayer.isPlaying || (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING)
+        val shuffleOn = exoPlayer.shuffleModeEnabled
+        val repeatMode = exoPlayer.repeatMode
+        val durationMs = exoPlayer.duration.takeIf { it > 0 } ?: track?.durationMs ?: 0L
+        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val progressRatio = if (durationMs > 0L) ((posMs * 1000L) / durationMs).toInt().coerceIn(0, 1000) else 0
+
+        val compact = RemoteViews(packageName, R.layout.notification_music_compact)
+        val expanded = RemoteViews(packageName, R.layout.notification_music_expanded)
+
+        listOf(compact, expanded).forEach { rv ->
+            if (cachedArtBitmap != null) {
+                rv.setImageViewBitmap(R.id.notif_art, cachedArtBitmap)
+            } else {
+                rv.setImageViewResource(R.id.notif_art, R.drawable.musicwiz_logo)
+            }
+        }
+
+        when (deleteStage) {
+            NotificationDeleteStage.NONE -> {
+                compact.setTextViewText(R.id.notif_title, songTitle)
+                compact.setTextViewText(R.id.notif_subtitle, songArtist)
+                compact.setViewVisibility(R.id.compact_controls_normal, View.VISIBLE)
+                compact.setViewVisibility(R.id.compact_controls_confirm, View.GONE)
+
+                expanded.setTextViewText(R.id.notif_title, songTitle)
+                expanded.setTextViewText(R.id.notif_subtitle, songArtist)
+                expanded.setViewVisibility(R.id.expanded_normal_panel, View.VISIBLE)
+                expanded.setViewVisibility(R.id.expanded_confirm_panel, View.GONE)
+
+                val modeLabel = buildString {
+                    append(if (shuffleOn) "Shuffle ON" else "Shuffle OFF")
+                    append(" • ")
+                    append(
+                        when (repeatMode) {
+                            Player.REPEAT_MODE_ALL -> "Loop All"
+                            Player.REPEAT_MODE_ONE -> "Loop Single"
+                            else -> "Loop OFF"
+                        }
+                    )
+                }
+                expanded.setTextViewText(R.id.notif_mode_status, modeLabel)
+                expanded.setProgressBar(R.id.notif_progress, 1000, progressRatio, false)
+                expanded.setTextViewText(
+                    R.id.notif_time,
+                    "${formatDuration(posMs)} / ${formatDuration(durationMs)}"
+                )
+
+                val playPauseRes = if (isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
+                compact.setImageViewResource(R.id.btn_compact_play_pause, playPauseRes)
+                expanded.setImageViewResource(R.id.btn_play_pause, playPauseRes)
+
+                expanded.setInt(
+                    R.id.btn_shuffle,
+                    "setBackgroundResource",
+                    if (shuffleOn) R.drawable.bg_notif_pill else android.R.color.transparent
+                )
+                val repeatIcon = if (repeatMode == Player.REPEAT_MODE_ONE) {
+                    R.drawable.ic_notif_repeat_one
+                } else {
+                    R.drawable.ic_notif_repeat
+                }
+                expanded.setImageViewResource(R.id.btn_repeat, repeatIcon)
+                expanded.setInt(
+                    R.id.btn_repeat,
+                    "setBackgroundResource",
+                    if (repeatMode != Player.REPEAT_MODE_OFF) R.drawable.bg_notif_pill else android.R.color.transparent
+                )
+
+                compact.setOnClickPendingIntent(R.id.btn_compact_prev, servicePendingIntent(ACTION_PREV, 101))
+                compact.setOnClickPendingIntent(R.id.btn_compact_play_pause, servicePendingIntent(ACTION_PLAY_PAUSE, 102))
+                compact.setOnClickPendingIntent(R.id.btn_compact_next, servicePendingIntent(ACTION_NEXT, 103))
+                compact.setOnClickPendingIntent(R.id.btn_compact_delete, servicePendingIntent(ACTION_REQUEST_DELETE, 104))
+
+                expanded.setOnClickPendingIntent(R.id.btn_prev, servicePendingIntent(ACTION_PREV, 201))
+                expanded.setOnClickPendingIntent(R.id.btn_play_pause, servicePendingIntent(ACTION_PLAY_PAUSE, 202))
+                expanded.setOnClickPendingIntent(R.id.btn_next, servicePendingIntent(ACTION_NEXT, 203))
+                expanded.setOnClickPendingIntent(R.id.btn_shuffle, servicePendingIntent(ACTION_TOGGLE_SHUFFLE, 204))
+                expanded.setOnClickPendingIntent(R.id.btn_repeat, servicePendingIntent(ACTION_CYCLE_REPEAT, 205))
+                expanded.setOnClickPendingIntent(R.id.btn_delete, servicePendingIntent(ACTION_REQUEST_DELETE, 206))
+            }
+
+            NotificationDeleteStage.CONFIRM_DELETE -> {
+                compact.setTextViewText(R.id.notif_title, "Delete permanently?")
+                compact.setTextViewText(R.id.notif_subtitle, songTitle)
+                compact.setViewVisibility(R.id.compact_controls_normal, View.GONE)
+                compact.setViewVisibility(R.id.compact_controls_confirm, View.VISIBLE)
+                compact.setTextViewText(R.id.btn_compact_ok, "OK")
+                compact.setOnClickPendingIntent(R.id.btn_compact_ok, servicePendingIntent(ACTION_CONFIRM_DELETE, 301))
+                compact.setOnClickPendingIntent(R.id.btn_compact_cancel, servicePendingIntent(ACTION_CANCEL_DELETE, 302))
+
+                expanded.setTextViewText(R.id.notif_title, "Delete permanently?")
+                expanded.setTextViewText(R.id.notif_subtitle, songTitle)
+                expanded.setTextViewText(R.id.notif_mode_status, "Permanently deletes this track")
+                expanded.setViewVisibility(R.id.expanded_normal_panel, View.GONE)
+                expanded.setViewVisibility(R.id.expanded_confirm_panel, View.VISIBLE)
+                expanded.setTextViewText(R.id.btn_confirm_ok, "OK")
+                expanded.setOnClickPendingIntent(R.id.btn_confirm_ok, servicePendingIntent(ACTION_CONFIRM_DELETE, 303))
+                expanded.setOnClickPendingIntent(R.id.btn_confirm_cancel, servicePendingIntent(ACTION_CANCEL_DELETE, 304))
+            }
+
+            NotificationDeleteStage.NEED_PERMISSION -> {
+                compact.setTextViewText(R.id.notif_title, "Permission needed to delete")
+                compact.setTextViewText(R.id.notif_subtitle, "Tap Grant Access (unlock if locked)")
+                compact.setViewVisibility(R.id.compact_controls_normal, View.GONE)
+                compact.setViewVisibility(R.id.compact_controls_confirm, View.VISIBLE)
+                compact.setTextViewText(R.id.btn_compact_ok, "Allow")
+                compact.setOnClickPendingIntent(R.id.btn_compact_ok, permissionActivityPendingIntent())
+                compact.setOnClickPendingIntent(R.id.btn_compact_cancel, servicePendingIntent(ACTION_CANCEL_DELETE, 401))
+
+                expanded.setTextViewText(R.id.notif_title, "Permission needed to delete")
+                expanded.setTextViewText(R.id.notif_subtitle, "Enable All Files Access in Android Settings")
+                expanded.setTextViewText(R.id.notif_mode_status, "If locked, phone will prompt to unlock first")
+                expanded.setViewVisibility(R.id.expanded_normal_panel, View.GONE)
+                expanded.setViewVisibility(R.id.expanded_confirm_panel, View.VISIBLE)
+                expanded.setTextViewText(R.id.btn_confirm_ok, "Grant Access")
+                expanded.setOnClickPendingIntent(R.id.btn_confirm_ok, permissionActivityPendingIntent())
+                expanded.setOnClickPendingIntent(R.id.btn_confirm_cancel, servicePendingIntent(ACTION_CANCEL_DELETE, 402))
+            }
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_music)
+            .setContentTitle(songTitle)
+            .setContentText(songArtist)
+            .setContentIntent(openAppPendingIntent())
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(isPlaying)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setCustomContentView(compact)
+            .setCustomBigContentView(expanded)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .build()
+    }
+
+    private inner class CustomCardNotificationProvider : MediaNotification.Provider {
+        override fun createNotification(
+            mediaSession: MediaSession,
+            mediaButtonPreferences: ImmutableList<CommandButton>,
+            actionFactory: MediaNotification.ActionFactory,
+            onNotificationChangedCallback: MediaNotification.Provider.Callback
+        ): MediaNotification {
+            return MediaNotification(NOTIFICATION_ID, buildPlaybackNotification())
+        }
+
+        override fun handleCustomCommand(
+            session: MediaSession,
+            action: String,
+            extras: Bundle
+        ): Boolean = false
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        flushTrackEngagement(wasSkipped = false)
         if (stopOnTaskClear || !exoPlayer.playWhenReady) {
             pauseAllPlayersAndStopSelf()
         }
     }
 
     override fun onDestroy() {
+        flushTrackEngagement(wasSkipped = false)
+        progressTickJob?.cancel()
+        artLoadJob?.cancel()
         pendingAutoCancelRunnable?.let { mainHandler.removeCallbacks(it) }
         mediaSession?.run {
             exoPlayer.release()
@@ -324,139 +651,19 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private inner class MusicWizSessionCallback : MediaSession.Callback {
-        override fun onConnect(
-            session: MediaSession,
-            controller: MediaSession.ControllerInfo
-        ): MediaSession.ConnectionResult {
-            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                .add(cmdRequestDelete)
-                .add(cmdConfirmDelete)
-                .add(cmdCancelDelete)
-                .build()
-
-            val prefs = if (pendingDeleteMediaId != null) {
-                buildConfirmDeleteButtons()
-            } else {
-                buildNormalMediaButtons()
-            }
-
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(sessionCommands)
-                .setMediaButtonPreferences(prefs)
-                .build()
-        }
-
-        override fun onCustomCommand(
-            session: MediaSession,
-            controller: MediaSession.ControllerInfo,
-            customCommand: SessionCommand,
-            args: Bundle
-        ): ListenableFuture<SessionResult> {
-            when (customCommand.customAction) {
-                ACTION_REQUEST_DELETE -> {
-                    enterPendingDeleteState()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
-                ACTION_CONFIRM_DELETE -> {
-                    executeConfirmedDelete()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
-                ACTION_CANCEL_DELETE -> {
-                    clearPendingDeleteState()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
-            }
-            return super.onCustomCommand(session, controller, customCommand, args)
-        }
-    }
-
-    private inner class ConfirmDeleteForwardingPlayer(player: Player) : ForwardingPlayer(player) {
-        private val extraListeners = mutableSetOf<Player.Listener>()
-
-        override fun addListener(listener: Player.Listener) {
-            extraListeners.add(listener)
-            super.addListener(listener)
-        }
-
-        override fun removeListener(listener: Player.Listener) {
-            extraListeners.remove(listener)
-            super.removeListener(listener)
-        }
-
-        override fun getAvailableCommands(): Player.Commands {
-            val base = super.getAvailableCommands().buildUpon()
-                .add(Player.COMMAND_PLAY_PAUSE)
-            if (pendingDeleteMediaId != null) {
-                base.remove(Player.COMMAND_SEEK_TO_PREVIOUS)
-                base.remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                base.remove(Player.COMMAND_SEEK_TO_NEXT)
-                base.remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-            } else if (mediaItemCount > 0) {
-                base.add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                base.add(Player.COMMAND_SEEK_TO_NEXT)
-            }
-            return base.build()
-        }
-
-        override fun isCommandAvailable(command: Int): Boolean {
-            return availableCommands.contains(command)
-        }
-
-        override fun getCurrentMediaItem(): MediaItem? {
-            val baseItem = super.getCurrentMediaItem() ?: return null
-            if (pendingDeleteMediaId == null) return baseItem
-            return baseItem.buildUpon()
-                .setMediaMetadata(mediaMetadata)
-                .build()
-        }
-
-        override fun getMediaMetadata(): MediaMetadata {
-            val base = super.getMediaMetadata()
-            val pendingId = pendingDeleteMediaId ?: return base
-            val songTitle = base.title?.toString().orEmpty().ifBlank {
-                app.playbackController.findTrackById(pendingId)?.title ?: "this song"
-            }
-            return base.buildUpon()
-                .setTitle("Delete permanently?")
-                .setDisplayTitle("Delete permanently?")
-                .setArtist("OK to delete • Cancel to keep — $songTitle")
-                .setSubtitle("OK to delete • Cancel to keep")
-                .build()
-        }
-
-        override fun seekToPrevious() {
-            if (super.hasPreviousMediaItem()) {
-                super.seekToPrevious()
-            } else if (super.mediaItemCount > 0) {
-                super.seekTo(0L)
-            }
-        }
-
-        override fun seekToNext() {
-            if (super.hasNextMediaItem()) {
-                super.seekToNext()
-            } else if (super.mediaItemCount > 0) {
-                super.seekTo(0, 0L)
-            }
-        }
-
-        fun notifyDeletePromptChanged() {
-            val metadata = mediaMetadata
-            val commands = availableCommands
-            extraListeners.toList().forEach { listener ->
-                listener.onMediaMetadataChanged(metadata)
-                listener.onAvailableCommandsChanged(commands)
-            }
-        }
-    }
-
     companion object {
         const val CHANNEL_ID = "musicwiz_playback_channel"
+        const val NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_PLAYER = "open_player_sheet"
 
+        const val ACTION_PREV = "com.musicwiz.player.action.PREV"
+        const val ACTION_PLAY_PAUSE = "com.musicwiz.player.action.PLAY_PAUSE"
+        const val ACTION_NEXT = "com.musicwiz.player.action.NEXT"
+        const val ACTION_TOGGLE_SHUFFLE = "com.musicwiz.player.action.TOGGLE_SHUFFLE"
+        const val ACTION_CYCLE_REPEAT = "com.musicwiz.player.action.CYCLE_REPEAT"
         const val ACTION_REQUEST_DELETE = "com.musicwiz.player.action.REQUEST_DELETE"
         const val ACTION_CONFIRM_DELETE = "com.musicwiz.player.action.CONFIRM_DELETE"
         const val ACTION_CANCEL_DELETE = "com.musicwiz.player.action.CANCEL_DELETE"
+        const val ACTION_STOP_PLAYBACK = "com.musicwiz.player.action.STOP_PLAYBACK"
     }
 }

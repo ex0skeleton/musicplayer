@@ -200,6 +200,25 @@ data class AppSettings(
 )
 
 @Serializable
+data class TrackStats(
+    val trackId: String,
+    val playCount: Int = 0,
+    val longPlayCount: Int = 0,
+    val skipCount: Int = 0,
+    val totalListenMs: Long = 0L,
+    val lastPlayedAtMs: Long = 0L
+)
+
+@Serializable
+data class PlaybackResumeState(
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = 0,
+    val positionMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: Int = 0
+)
+
+@Serializable
 data class LibraryBackupPayload(
     val version: Int = 1,
     val exportedAtMs: Long = System.currentTimeMillis(),

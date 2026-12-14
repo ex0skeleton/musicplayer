@@ -1,5 +1,18 @@
 package com.musicwiz.player.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,12 +39,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
@@ -39,15 +53,15 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -69,11 +83,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,10 +114,22 @@ import com.musicwiz.player.ui.components.TrackRow
 fun MusicWizMainTopBar(
     title: String,
     showLogo: Boolean = false,
+    isReloading: Boolean = false,
     onSearchClick: () -> Unit,
-    onHistoryClick: () -> Unit,
+    onReloadClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
+    val infinite = rememberInfiniteTransition(label = "reloadSpin")
+    val spinAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "reloadAngle"
+    )
+
     TopAppBar(
         title = {
             Row(
@@ -127,8 +156,12 @@ fun MusicWizMainTopBar(
             IconButton(onClick = onSearchClick) {
                 Icon(Icons.Rounded.Search, contentDescription = "Search")
             }
-            IconButton(onClick = onHistoryClick) {
-                Icon(Icons.Rounded.History, contentDescription = "History")
+            IconButton(onClick = onReloadClick) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Reload library and playlists",
+                    modifier = if (isReloading) Modifier.rotate(spinAngle) else Modifier
+                )
             }
             IconButton(onClick = onSettingsClick) {
                 Icon(Icons.Rounded.Settings, contentDescription = "Settings")
@@ -143,6 +176,7 @@ fun MusicWizMainTopBar(
 @Composable
 fun HomeScreen(
     allSongs: List<Track>,
+    quickPicks: List<Track>,
     recentHistory: List<Track>,
     playlists: List<MusicPlaylist>,
     playerState: PlayerUiState,
@@ -153,10 +187,9 @@ fun HomeScreen(
     contentPadding: PaddingValues,
     onRequestAudioPerm: () -> Unit,
     onRequestSilentDeletePerm: () -> Unit,
-    onOpenYoutubeImportDialog: () -> Unit,
-    onImportYoutubePlaylist: (String) -> Unit,
+    onLoadYoutubePlaylist: (String) -> Unit,
+    onPlayYoutubePlaylist: (String) -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
-    onShuffleAll: (List<Track>) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -164,7 +197,15 @@ fun HomeScreen(
     onToggleLike: (String) -> Unit,
     onRequestDelete: (Track) -> Unit
 ) {
-    var quickUrl by remember { mutableStateOf("") }
+    var ytDropdownExpanded by rememberSaveable { mutableStateOf(false) }
+    var quickUrl by rememberSaveable { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (ytDropdownExpanded) 180f else 0f,
+        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        label = "ytChevron"
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -230,7 +271,7 @@ fun HomeScreen(
             }
         }
 
-        // YouTube Playlist Quick Stream Card
+        // Collapsible YouTube Playlist Player Dropdown Card
         item {
             Box(
                 modifier = Modifier
@@ -249,109 +290,176 @@ fun HomeScreen(
                         MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                         RoundedCornerShape(22.dp)
                     )
-                    .padding(16.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { ytDropdownExpanded = !ytDropdownExpanded }
+                            .padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 Icons.Rounded.CloudDownload,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            Text(
-                                text = "YouTube Playlist Player",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Wifi,
-                                    null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = if (networkStatus == NetworkStatus.Offline) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    }
+                            Column {
+                                Text(
+                                    text = "YouTube Playlist Player",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = when (networkStatus) {
-                                        NetworkStatus.Wifi -> "Wi-Fi"
-                                        NetworkStatus.MobileData -> "Mobile Data"
-                                        NetworkStatus.Offline -> "Offline"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium
+                                    text = if (ytDropdownExpanded) "Paste a playlist link below" else "Tap to load or stream a YouTube playlist",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Wifi,
+                                        null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (networkStatus == NetworkStatus.Offline) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                    Text(
+                                        text = when (networkStatus) {
+                                            NetworkStatus.Wifi -> "Wi-Fi"
+                                            NetworkStatus.MobileData -> "Mobile Data"
+                                            NetworkStatus.Offline -> "Offline"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ExpandMore,
+                                contentDescription = "Toggle YouTube Playlist options",
+                                modifier = Modifier.rotate(chevronRotation)
+                            )
                         }
                     }
 
-                    Text(
-                        text = "Paste any YouTube or YouTube Music playlist URL/ID to stream right away over Wi-Fi or mobile data.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    OutlinedTextField(
-                        value = quickUrl,
-                        onValueChange = { quickUrl = it },
-                        placeholder = { Text("https://youtube.com/playlist?list=PL...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    AnimatedVisibility(
+                        visible = ytDropdownExpanded,
+                        enter = expandVertically(
+                            animationSpec = tween(260, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(150))
                     ) {
-                        Button(
-                            onClick = {
-                                if (quickUrl.isNotBlank()) {
-                                    onImportYoutubePlaylist(quickUrl)
-                                    quickUrl = ""
-                                } else {
-                                    onOpenYoutubeImportDialog()
-                                }
-                            },
-                            enabled = !isImportingYoutube,
-                            modifier = Modifier.weight(1f)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            if (isImportingYoutube) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                            OutlinedTextField(
+                                value = quickUrl,
+                                onValueChange = { quickUrl = it },
+                                label = { Text("YouTube or YT Music Playlist URL / ID") },
+                                placeholder = { Text("https://youtube.com/playlist?list=PL...") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    if (quickUrl.isNotEmpty()) {
+                                        IconButton(onClick = { quickUrl = "" }) {
+                                            Icon(Icons.Rounded.Clear, contentDescription = "Clear")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AssistChip(
+                                    onClick = {
+                                        clipboard.getText()?.text?.let { pasted ->
+                                            if (pasted.isNotBlank()) quickUrl = pasted.trim()
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text("Paste Link") }
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Loading...")
-                            } else {
-                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Play Playlist")
+                                Text(
+                                    text = "Supports YouTube & YT Music links",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        }
-                        if (allSongs.isNotEmpty()) {
-                            OutlinedButton(onClick = { onShuffleAll(allSongs) }) {
-                                Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Shuffle All")
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (quickUrl.isNotBlank()) {
+                                            onLoadYoutubePlaylist(quickUrl)
+                                        }
+                                    },
+                                    enabled = !isImportingYoutube && quickUrl.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.PlaylistAdd, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Load Playlist")
+                                }
+
+                                Button(
+                                    onClick = {
+                                        if (quickUrl.isNotBlank()) {
+                                            onPlayYoutubePlaylist(quickUrl)
+                                            quickUrl = ""
+                                        }
+                                    },
+                                    enabled = !isImportingYoutube && quickUrl.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (isImportingYoutube) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Loading...")
+                                    } else {
+                                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Play Playlist")
+                                    }
+                                }
                             }
                         }
                     }
@@ -404,30 +512,8 @@ fun HomeScreen(
             }
         }
 
-        if (recentHistory.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Recently Played",
-                    style = MaterialTheme.typography.titleLarge
-                )
-            }
-            itemsIndexed(recentHistory.take(8), key = { _, t -> "hist_${t.id}" }) { idx, track ->
-                TrackRow(
-                    track = track,
-                    isCurrent = playerState.currentTrack?.id == track.id,
-                    isPlaying = playerState.isPlaying,
-                    playlists = playlists,
-                    onClick = { onPlayTracks(recentHistory, idx) },
-                    onPlayNext = { onPlayNext(track) },
-                    onAddToQueue = { onAddToQueue(track) },
-                    onAddToPlaylist = { plId -> onAddToPlaylist(plId, track) },
-                    onToggleLike = { onToggleLike(track.id) },
-                    onRequestDelete = { onRequestDelete(track) }
-                )
-            }
-        }
-
-        if (allSongs.isNotEmpty()) {
+        // Quick Picks FIRST (longest played, non-skipped, favourited)
+        if (quickPicks.isNotEmpty()) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -445,7 +531,6 @@ fun HomeScreen(
                     )
                 }
             }
-            val quickPicks = allSongs.take(12)
             itemsIndexed(quickPicks, key = { _, t -> "qp_${t.id}" }) { idx, track ->
                 TrackRow(
                     track = track,
@@ -482,12 +567,36 @@ fun HomeScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Add audio files to your phone or paste a YouTube playlist URL above to start listening.",
+                            text = "Add audio files to your phone or tap YouTube Playlist Player above to start listening.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+            }
+        }
+
+        // Recently Played SECOND (swapped with Quick Picks)
+        if (recentHistory.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Recently Played",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            }
+            itemsIndexed(recentHistory.take(8), key = { _, t -> "hist_${t.id}" }) { idx, track ->
+                TrackRow(
+                    track = track,
+                    isCurrent = playerState.currentTrack?.id == track.id,
+                    isPlaying = playerState.isPlaying,
+                    playlists = playlists,
+                    onClick = { onPlayTracks(recentHistory, idx) },
+                    onPlayNext = { onPlayNext(track) },
+                    onAddToQueue = { onAddToQueue(track) },
+                    onAddToPlaylist = { plId -> onAddToPlaylist(plId, track) },
+                    onToggleLike = { onToggleLike(track.id) },
+                    onRequestDelete = { onRequestDelete(track) }
+                )
             }
         }
     }
@@ -879,6 +988,7 @@ fun LibraryScreen(
     historyCount: Int,
     playerState: PlayerUiState,
     contentPadding: PaddingValues,
+    onOpenLikedSongs: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
@@ -924,10 +1034,7 @@ fun LibraryScreen(
                     ElevatedCard(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable {
-                                val liked = allSongs.filter { it.isLiked }
-                                if (liked.isNotEmpty()) onPlayTracks(liked, 0)
-                            },
+                            .clickable(onClick = onOpenLikedSongs),
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Row(

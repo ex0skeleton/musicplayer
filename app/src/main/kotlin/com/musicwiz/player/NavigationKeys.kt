@@ -25,6 +25,9 @@ data object SearchRoute : NavKey
 data object HistoryRoute : NavKey
 
 @Serializable
+data object LikedSongsRoute : NavKey
+
+@Serializable
 data object SettingsRoute : NavKey
 
 @Serializable

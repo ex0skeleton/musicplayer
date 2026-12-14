@@ -1,7 +1,6 @@
 package com.musicwiz.player.ui
 
 import android.app.Application
-import android.content.IntentSender
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.musicwiz.player.MusicWizApplication
@@ -76,6 +75,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    val quickPicks: StateFlow<List<Track>> = combine(
+        sortedAllSongs,
+        likedTrackIds,
+        libraryRepository.trackStats
+    ) { songs, liked, _ ->
+        libraryRepository.computeQuickPicks(songs, liked, limit = 12)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val likedSongs: StateFlow<List<Track>> = combine(
+        sortedAllSongs,
+        likedTrackIds
+    ) { songs, liked ->
+        songs.filter { it.id in liked }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
     val artists: StateFlow<List<ArtistSummary>> = sortedAllSongs
         .combine(likedTrackIds) { songs, _ ->
             songs.groupBy { it.artist.ifBlank { "Unknown Artist" } }
@@ -147,6 +161,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reloadLibraryAndPlaylists(showFeedback: Boolean = false) {
+        refreshPermissionAndNetworkStatus()
+        viewModelScope.launch {
+            libraryRepository.reloadAllLibraryAndPlaylists(refreshYoutubeOnline = true)
+            if (showFeedback) {
+                playbackController.postMessage("Library & playlists reloaded")
+            }
+        }
+    }
+
     fun setSortOrder(order: SongSortOrder) {
         _sortOrder.value = order
     }
@@ -172,7 +196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun skipToQueueIndex(idx: Int) = playbackController.skipToQueueIndex(idx)
     fun toggleShuffle() = playbackController.toggleShuffle()
     fun cycleRepeatMode() = playbackController.cycleRepeatMode()
-    fun triggerNotificationDeletePrompt() = playbackController.triggerNotificationDeletePrompt()
+    fun stopAndHideMiniPlayer() = playbackController.stopAndHideMiniPlayer()
 
     fun toggleLike(trackId: String) {
         viewModelScope.launch { libraryRepository.toggleLike(trackId) }
@@ -202,7 +226,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (autoPlay && pl.tracks.isNotEmpty()) {
                     playbackController.playTracks(pl.tracks, 0)
                 }
-                playbackController.postMessage("Loaded \"${pl.name}\" (${pl.tracks.size} tracks)")
+                val actionWord = if (autoPlay) "Playing" else "Loaded"
+                playbackController.postMessage("$actionWord \"${pl.name}\" (${pl.tracks.size} tracks)")
             }.onFailure { err ->
                 playbackController.postMessage(err.message ?: "Failed to load YouTube playlist")
             }
@@ -250,7 +275,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPermissionAndNetworkStatus()
         viewModelScope.launch {
             libraryRepository.recordSearch(trimmed)
-            // If user pasted a YouTube playlist link directly into Search, import it!
             if (youTubeExtractor.extractPlaylistId(trimmed) != null) {
                 _searchState.value = _searchState.value.copy(isSearchingOnline = true, error = null)
                 val res = libraryRepository.importYoutubePlaylist(trimmed)

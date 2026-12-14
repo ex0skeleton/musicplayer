@@ -691,7 +691,7 @@ fun SettingsDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Charcoal & dark plum Material 3 music player featuring OuterTune-inspired navigation and settings, YouTube playlist streaming over Wi-Fi or mobile data, and two-step OK/Cancel permanent deletion directly inside the lockscreen media notification.",
+                                text = "MusicWiz is a free, open-source (GPL-3.0) Android music player crafted with a dark charcoal and muted plum Material 3 interface.\n\nUtilities & Highlights:\n• Local library playback organized by songs, folders, artists, albums, and playlists.\n• Stream YouTube and YouTube Music playlists over Wi-Fi or mobile data.\n• Rich notification & lockscreen controls with Previous, Play/Pause, Next, Shuffle, Loop (Off / All / Single), and two-step OK/Cancel permanent file deletion right inside the card.\n• Smart Quick Picks ranked by listening duration and favourites, OuterTune-inspired navigation & settings, and local JSON backup & restore with zero ads or tracking.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

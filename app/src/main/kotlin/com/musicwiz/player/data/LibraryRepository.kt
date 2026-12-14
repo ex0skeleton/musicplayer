@@ -1,11 +1,12 @@
 package com.musicwiz.player.data
 
 import android.content.Context
-import com.musicwiz.player.model.AppSettings
 import com.musicwiz.player.model.LibraryBackupPayload
 import com.musicwiz.player.model.MusicPlaylist
+import com.musicwiz.player.model.PlaybackResumeState
 import com.musicwiz.player.model.Track
 import com.musicwiz.player.model.TrackSource
+import com.musicwiz.player.model.TrackStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,7 +23,9 @@ private data class PersistedLibraryState(
     val playlists: List<MusicPlaylist> = emptyList(),
     val likedTrackIds: List<String> = emptyList(),
     val recentHistory: List<Track> = emptyList(),
-    val searchHistory: List<String> = emptyList()
+    val searchHistory: List<String> = emptyList(),
+    val trackStats: Map<String, TrackStats> = emptyMap(),
+    val resumeState: PlaybackResumeState? = null
 )
 
 class LibraryRepository(
@@ -55,11 +58,21 @@ class LibraryRepository(
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
 
+    private val _trackStats = MutableStateFlow<Map<String, TrackStats>>(emptyMap())
+    val trackStats: StateFlow<Map<String, TrackStats>> = _trackStats.asStateFlow()
+
+    private val _resumeState = MutableStateFlow<PlaybackResumeState?>(null)
+    val resumeState: StateFlow<PlaybackResumeState?> = _resumeState.asStateFlow()
+
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    @Volatile
+    private var initialized = false
+
     suspend fun initialize() {
         loadPersistedState()
+        initialized = true
         refreshLocalLibrary()
     }
 
@@ -73,6 +86,8 @@ class LibraryRepository(
         _likedTrackIds.value = parsed.likedTrackIds.toSet()
         _recentHistory.value = parsed.recentHistory
         _searchHistory.value = parsed.searchHistory
+        _trackStats.value = parsed.trackStats
+        _resumeState.value = parsed.resumeState
     }
 
     private suspend fun savePersistedState() = withContext(Dispatchers.IO) {
@@ -80,7 +95,9 @@ class LibraryRepository(
             playlists = _playlists.value,
             likedTrackIds = _likedTrackIds.value.toList(),
             recentHistory = _recentHistory.value.take(60),
-            searchHistory = _searchHistory.value.take(30)
+            searchHistory = _searchHistory.value.take(30),
+            trackStats = _trackStats.value,
+            resumeState = _resumeState.value
         )
         runCatching { libraryFile.writeText(json.encodeToString(state)) }
     }
@@ -91,23 +108,89 @@ class LibraryRepository(
             val settings = settingsRepository.getSettings()
             val scanned = localMediaScanner.scanLocalTracks(settings)
             val liked = _likedTrackIds.value
-            _localTracks.value = scanned.map { it.copy(isLiked = it.id in liked) }
+            val updatedLocal = scanned.map { it.copy(isLiked = it.id in liked) }
+            _localTracks.value = updatedLocal
+            syncPlaylistsWithLocalTracks(updatedLocal)
         } finally {
             _isScanning.value = false
         }
     }
 
+    suspend fun reloadAllLibraryAndPlaylists(refreshYoutubeOnline: Boolean = true) {
+        refreshLocalLibrary()
+        if (refreshYoutubeOnline) {
+            val settings = settingsRepository.getSettings()
+            if (youTubeExtractor.canStreamOnline(settings.streamOnMobileData)) {
+                val ytPlaylists = _playlists.value.filter {
+                    it.source == TrackSource.YOUTUBE && !it.youtubeUrl.isNullOrBlank()
+                }
+                for (pl in ytPlaylists) {
+                    pl.youtubeUrl?.let { importYoutubePlaylist(it) }
+                }
+            }
+        }
+    }
+
+    private suspend fun syncPlaylistsWithLocalTracks(scannedLocal: List<Track>) {
+        if (!initialized) return
+        val scannedById = scannedLocal.associateBy { it.id }
+        val liked = _likedTrackIds.value
+        var changed = false
+
+        val updatedPlaylists = _playlists.value.map { pl ->
+            val updatedTracks = pl.tracks.mapNotNull { t ->
+                if (t.source == TrackSource.LOCAL) {
+                    val refreshed = scannedById[t.id]
+                    if (refreshed != null) {
+                        refreshed.copy(isLiked = refreshed.id in liked)
+                    } else if (t.localFilePath != null && !File(t.localFilePath).exists()) {
+                        changed = true
+                        null
+                    } else {
+                        t.copy(isLiked = t.id in liked)
+                    }
+                } else {
+                    t.copy(isLiked = t.id in liked)
+                }
+            }
+            if (updatedTracks != pl.tracks) {
+                changed = true
+                pl.copy(
+                    tracks = updatedTracks,
+                    artworkUri = updatedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri ?: pl.artworkUri,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            } else {
+                pl
+            }
+        }
+
+        if (changed) {
+            _playlists.value = updatedPlaylists
+            savePersistedState()
+        }
+    }
+
+    suspend fun savePlaybackResumeState(state: PlaybackResumeState?) {
+        _resumeState.value = state
+        savePersistedState()
+    }
+
     suspend fun importYoutubePlaylist(urlOrId: String): Result<MusicPlaylist> {
         val result = youTubeExtractor.fetchPlaylist(urlOrId)
         result.onSuccess { imported ->
+            val liked = _likedTrackIds.value
+            val tagged = imported.copy(
+                tracks = imported.tracks.map { it.copy(isLiked = it.id in liked) }
+            )
             val current = _playlists.value.toMutableList()
             val existingIdx = current.indexOfFirst {
-                it.youtubePlaylistId != null && it.youtubePlaylistId == imported.youtubePlaylistId
+                it.youtubePlaylistId != null && it.youtubePlaylistId == tagged.youtubePlaylistId
             }
             if (existingIdx >= 0) {
-                current[existingIdx] = imported
+                current[existingIdx] = tagged
             } else {
-                current.add(0, imported)
+                current.add(0, tagged)
             }
             _playlists.value = current
             savePersistedState()
@@ -149,12 +232,22 @@ class LibraryRepository(
         savePersistedState()
     }
 
-    suspend fun toggleLike(trackId: String) {
+    suspend fun toggleLike(trackId: String): Boolean {
         val next = _likedTrackIds.value.toMutableSet()
-        if (!next.add(trackId)) next.remove(trackId)
+        val nowLiked = if (!next.add(trackId)) {
+            next.remove(trackId)
+            false
+        } else {
+            true
+        }
         _likedTrackIds.value = next
         _localTracks.value = _localTracks.value.map { it.copy(isLiked = it.id in next) }
+        _playlists.value = _playlists.value.map { pl ->
+            pl.copy(tracks = pl.tracks.map { it.copy(isLiked = it.id in next) })
+        }
+        _recentHistory.value = _recentHistory.value.map { it.copy(isLiked = it.id in next) }
         savePersistedState()
+        return nowLiked
     }
 
     suspend fun recordListen(track: Track) {
@@ -163,6 +256,49 @@ class LibraryRepository(
         val updated = (listOf(track) + _recentHistory.value.filterNot { it.id == track.id }).take(60)
         _recentHistory.value = updated
         savePersistedState()
+    }
+
+    /**
+     * Updates Quick Picks ranking criteria:
+     * - Long plays (>= 15 seconds OR >= 40% of track duration) boost score
+     * - Early skips (< 10 seconds before natural completion) penalize score
+     */
+    suspend fun recordListenEngagement(track: Track, listenedMs: Long, wasSkippedEarly: Boolean) {
+        if (listenedMs <= 1_000L && !wasSkippedEarly) return
+        val currentMap = _trackStats.value.toMutableMap()
+        val prev = currentMap[track.id] ?: TrackStats(trackId = track.id)
+
+        val isLongPlay = listenedMs >= 15_000L ||
+            (track.durationMs > 0L && listenedMs >= (track.durationMs * 0.40).toLong())
+        val isEarlySkip = wasSkippedEarly && listenedMs < 10_000L
+
+        val updated = prev.copy(
+            playCount = prev.playCount + 1,
+            longPlayCount = prev.longPlayCount + if (isLongPlay) 1 else 0,
+            skipCount = prev.skipCount + if (isEarlySkip) 1 else 0,
+            totalListenMs = prev.totalListenMs + listenedMs.coerceAtLeast(0L),
+            lastPlayedAtMs = System.currentTimeMillis()
+        )
+        currentMap[track.id] = updated
+        _trackStats.value = currentMap
+        savePersistedState()
+    }
+
+    fun computeQuickPicks(allSongs: List<Track>, likedIds: Set<String>, limit: Int = 12): List<Track> {
+        if (allSongs.isEmpty()) return emptyList()
+        val statsMap = _trackStats.value
+        val now = System.currentTimeMillis()
+        return allSongs
+            .sortedByDescending { track ->
+                val stats = statsMap[track.id]
+                val likeScore = if (track.id in likedIds) 45L else 0L
+                val longPlayScore = (stats?.longPlayCount ?: 0) * 16L
+                val durationScore = ((stats?.totalListenMs ?: 0L) / 15_000L).coerceAtMost(20L) * 4L
+                val skipPenalty = (stats?.skipCount ?: 0) * 12L
+                val recencyBonus = if (stats != null && (now - stats.lastPlayedAtMs) < 86_400_000L) 6L else 0L
+                likeScore + longPlayScore + durationScore + recencyBonus - skipPenalty
+            }
+            .take(limit)
     }
 
     suspend fun clearListenHistory() {
@@ -185,22 +321,27 @@ class LibraryRepository(
         savePersistedState()
     }
 
-    /**
-     * Permanently deletes a track:
-     * - For local files: permanently removes file from device storage & MediaStore, then removes from all playlists & history.
-     * - For YouTube / virtual playlist tracks: permanently removes from MusicWiz playlists & history.
-     */
     suspend fun deleteTrackPermanently(track: Track): DeleteResult {
         if (track.source == TrackSource.LOCAL) {
             val res = localMediaScanner.deleteLocalTrackPermanently(track)
             if (res !is DeleteResult.Success) return res
         }
 
-        _localTracks.value = _localTracks.value.filterNot { it.id == track.id || (track.localFilePath != null && it.localFilePath == track.localFilePath) }
+        _localTracks.value = _localTracks.value.filterNot {
+            it.id == track.id || (track.localFilePath != null && it.localFilePath == track.localFilePath)
+        }
         _recentHistory.value = _recentHistory.value.filterNot { it.id == track.id }
         _likedTrackIds.value = _likedTrackIds.value - track.id
+        _trackStats.value = _trackStats.value - track.id
         _playlists.value = _playlists.value.map { pl ->
             pl.copy(tracks = pl.tracks.filterNot { it.id == track.id })
+        }
+        _resumeState.value?.let { rs ->
+            val filtered = rs.queue.filterNot { it.id == track.id }
+            _resumeState.value = if (filtered.isEmpty()) null else rs.copy(
+                queue = filtered,
+                currentIndex = rs.currentIndex.coerceIn(0, filtered.lastIndex)
+            )
         }
         savePersistedState()
         return DeleteResult.Success(track)
@@ -230,8 +371,11 @@ class LibraryRepository(
 
     fun getAllUniqueTracks(): List<Track> {
         val combined = LinkedHashMap<String, Track>()
-        _localTracks.value.forEach { combined[it.id] = it }
-        _playlists.value.flatMap { it.tracks }.forEach { combined.putIfAbsent(it.id, it) }
+        val liked = _likedTrackIds.value
+        _localTracks.value.forEach { combined[it.id] = it.copy(isLiked = it.id in liked) }
+        _playlists.value.flatMap { it.tracks }.forEach {
+            combined.putIfAbsent(it.id, it.copy(isLiked = it.id in liked))
+        }
         return combined.values.toList()
     }
 

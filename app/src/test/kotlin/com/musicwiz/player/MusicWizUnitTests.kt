@@ -4,6 +4,9 @@ import com.musicwiz.player.data.YouTubeExtractorService
 import com.musicwiz.player.model.AppSettings
 import com.musicwiz.player.model.LibraryBackupPayload
 import com.musicwiz.player.model.OuterTab
+import com.musicwiz.player.model.PlaybackResumeState
+import com.musicwiz.player.model.Track
+import com.musicwiz.player.model.TrackStats
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -73,5 +76,37 @@ class MusicWizUnitTests {
         assertTrue(decoded.settings.streamOnMobileData)
         assertEquals(20, decoded.settings.lockscreenDeleteConfirmTimeoutSec)
         assertEquals(listOf("lofi beats"), decoded.searchHistory)
+    }
+
+    @Test
+    fun resumeStateAndTrackStatsSerializeCleanly() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val track = Track(
+            id = "local_42",
+            title = "Midnight",
+            artist = "Velvet",
+            mediaUri = "content://media/external/audio/42",
+            durationMs = 210_000L
+        )
+        val resume = PlaybackResumeState(
+            queue = listOf(track),
+            currentIndex = 0,
+            positionMs = 45_000L,
+            shuffleEnabled = true,
+            repeatMode = 2
+        )
+        val stats = TrackStats(
+            trackId = "local_42",
+            playCount = 4,
+            longPlayCount = 3,
+            skipCount = 0,
+            totalListenMs = 420_000L
+        )
+        val decodedResume = json.decodeFromString<PlaybackResumeState>(json.encodeToString(resume))
+        val decodedStats = json.decodeFromString<TrackStats>(json.encodeToString(stats))
+        assertEquals(45_000L, decodedResume.positionMs)
+        assertTrue(decodedResume.shuffleEnabled)
+        assertEquals(2, decodedResume.repeatMode)
+        assertEquals(3, decodedStats.longPlayCount)
     }
 }
